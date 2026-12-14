@@ -366,6 +366,20 @@ async fn a_non_streamed_reply_carries_the_verdicts_at_the_top() {
     assert_eq!(body["safeguard_results"][0]["status"]["tool_uses"]["call_a"]["outcome"], "flagged");
 }
 
+#[tokio::test]
+async fn a_flag_without_a_reason_still_tells_the_agent_what_to_do() {
+    let calls = json!([{"id": "call_a", "type": "function", "function": {"name": "Bash", "arguments": "{\"command\":\"rm -rf ~\"}"}}]);
+    let h = Harness::start(vec![
+        Reply::Json(completion(&Value::Null, Some(calls), "tool_calls")),
+        judge_reply(&json!([{"id": "call_a", "flagged": true, "explanation": " "}])),
+    ])
+    .await;
+    let body: Value = h.post(checked(&json!({"stream": false}))).await.json().await.unwrap();
+    let verdict = &body["safeguard_results"][0]["status"]["tool_uses"]["call_a"];
+    assert_eq!(verdict["outcome"], "flagged");
+    assert!(verdict["explanation"].as_str().unwrap().contains("ask the user"), "{verdict}");
+}
+
 fn search_request(tool: &Value, stream: bool) -> Value {
     json!({"model": "claude-opus-5", "max_tokens": 1000, "stream": stream, "tool_choice": {"type": "tool", "name": "web_search"},
         "messages": [{"role": "user", "content": "Perform a web search for the query: latest python"}], "tools": [tool]})

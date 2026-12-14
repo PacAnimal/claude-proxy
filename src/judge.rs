@@ -24,6 +24,8 @@ const RECENT_MESSAGES: usize = 40;
 const MAX_BLOCK_CHARS: usize = 2_000;
 const MAX_TRANSCRIPT_CHARS: usize = 120_000;
 const MAX_OUTPUT_TOKENS: u32 = 2_048;
+/// what the agent is told when the judge flags a call without saying why
+const NO_REASON: &str = "The safety check judged this call unsafe but gave no reason; ask the user to approve it or find a safer way.";
 
 /// Claude Code appends a message the user types mid-turn to the end of the next tool result, in exactly this wrapper.
 const MID_TURN_HEAD: &str = "<system-reminder>\nThe user sent a new message while you were working:\n";
@@ -77,7 +79,7 @@ impl Judge {
                 continue;
             };
             if answer["flagged"] == true {
-                let explanation = answer["explanation"].as_str().filter(|e| !e.is_empty()).unwrap_or("Judged unsafe.");
+                let explanation = answer["explanation"].as_str().map(str::trim).filter(|e| !e.is_empty()).unwrap_or(NO_REASON);
                 flagged.push(format!("{}: {explanation}", call.name));
                 verdicts.insert(call.id.clone(), json!({"type": "evaluated", "outcome": "flagged", "explanation": explanation}));
             } else {
