@@ -108,15 +108,18 @@ fn run_service(config: anyhow::Result<Config>) -> anyhow::Result<()> {
         controls_accepted: accept,
         exit_code: ServiceExitCode::Win32(exit),
         checkpoint: 0,
-        wait_hint: Duration::from_secs(10),
+        // the stop drains open requests first
+        wait_hint: claude_proxy::SHUTDOWN_GRACE + Duration::from_secs(5),
         process_id: None,
     };
     // only a crash is restarted; a broken config would just fail again
     let restartable = config.is_ok();
     let result = config.and_then(|config| {
         handler.set_service_status(status(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN, 0))?;
-        tokio::runtime::Runtime::new()?.block_on(claude_proxy::serve(config, async {
+        tokio::runtime::Runtime::new()?.block_on(claude_proxy::serve(config, async move {
             let _ = stop_rx.await;
+            // still reporting Running here reads as a refused stop
+            let _ = handler.set_service_status(status(ServiceState::StopPending, ServiceControlAccept::empty(), 0));
             tracing::info!("service stopping");
         }))
     });
