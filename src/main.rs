@@ -20,12 +20,10 @@ enum Command {
     Serve,
     /// check the config and exit
     Check,
-    /// install as a Windows service that runs with this config
+    /// manage the Windows service (from an elevated prompt)
     #[cfg(windows)]
-    InstallService,
-    /// remove the Windows service
-    #[cfg(windows)]
-    UninstallService,
+    #[command(subcommand)]
+    Service(service::Action),
     /// run under the Windows service manager (used by the installed service)
     #[cfg(windows)]
     #[command(hide = true)]
@@ -47,9 +45,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         #[cfg(windows)]
-        Command::InstallService => service::install(&config_path),
-        #[cfg(windows)]
-        Command::UninstallService => service::uninstall(),
+        Command::Service(action) => service::manage(action, &config_path),
         #[cfg(windows)]
         Command::RunService => service::run(config_path),
     }

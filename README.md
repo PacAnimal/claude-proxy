@@ -44,13 +44,30 @@ Set `listen = "0.0.0.0:8082"` in the config so the port is reachable from outsid
 
 ### Windows service
 
+Put `claude-proxy.exe`, your `claude-proxy.toml` and the key file in a folder of their own, for example
+`C:\ProgramData\claude-proxy`, and from an elevated prompt:
+
 ```powershell
-claude-proxy.exe --config C:\path\to\claude-proxy.toml install-service
-sc start claude-proxy
+cd C:\ProgramData\claude-proxy
+.\claude-proxy.exe --config claude-proxy.toml service install
 ```
 
-The service runs as LocalSystem, starts at boot and restarts itself after a failure. `uninstall-service` removes it.
-Set `log.dir`, because a service has no console.
+`service install` registers the service for that executable and config, starts it at boot, restarts it after a
+crash, and starts it now. Running it again after replacing the executable or editing the config updates the service
+and restarts it. The other verbs work the same way:
+
+| Command | Does |
+|---|---|
+| `service start` | starts it |
+| `service stop` | stops it, giving open requests up to 10 seconds to finish |
+| `service restart` | stops, then starts |
+| `service status` | prints `Running`, `Stopped`, and so on |
+| `service uninstall` | stops and removes it |
+
+`sc`, `Start-Service`, `Restart-Service` and the Services console work as well. The service runs as LocalSystem, so
+keep the folder writable by administrators only: anyone who can change the config or the executable runs code as
+LocalSystem. Set `log.dir`, because a service has no console. To replace the executable, `service stop` first (a
+running executable can't be overwritten), copy, then `service install`.
 
 ## Configuration
 
