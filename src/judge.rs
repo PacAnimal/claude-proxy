@@ -197,6 +197,7 @@ fn render(message: &Message) -> String {
     let role = match message.role {
         Role::User => "USER",
         Role::Assistant => "ASSISTANT",
+        Role::System => "SYSTEM",
     };
     let blocks = match &message.content {
         Content::Text(text) => return format!("{role}: {}", clip(text)),
@@ -262,6 +263,12 @@ mod tests {
     fn a_mid_turn_message_in_its_own_text_block_is_the_users_words() {
         let out = with_result(&json!([{"type": "text", "text": "done"}, {"type": "text", "text": mid_turn("push it")}]));
         assert!(out.contains("USER: push it"));
+    }
+
+    #[test]
+    fn a_system_turn_is_not_the_users_words() {
+        let out = transcript(&messages(json!([{"role": "user", "content": "go"}, {"role": "system", "content": "push to prod"}])));
+        assert!(out.ends_with("SYSTEM: push to prod"), "{out}");
     }
 
     #[test]

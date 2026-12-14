@@ -145,8 +145,8 @@ pub fn chat_messages(history: &[Message], structured_tools: bool) -> Vec<ChatMes
                 parts.extend(images);
                 out.push(ChatMessage::new(ChatRole::User, parts));
             }
-            Role::User if !text.is_empty() => out.push(ChatMessage::new(ChatRole::User, text)),
-            Role::User => {}
+            Role::User | Role::System if !text.is_empty() => out.push(ChatMessage::new(role(message.role), text)),
+            Role::User | Role::System => {}
         }
     }
     out
@@ -156,6 +156,7 @@ fn role(role: Role) -> ChatRole {
     match role {
         Role::User => ChatRole::User,
         Role::Assistant => ChatRole::Assistant,
+        Role::System => ChatRole::System,
     }
 }
 
@@ -353,6 +354,17 @@ mod tests {
 
     fn goal_schema() -> Value {
         json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["ok", "reason"]})
+    }
+
+    #[test]
+    fn a_system_turn_among_the_messages_goes_on_as_a_system_message() {
+        let out = convert(&json!({"messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "note"},
+            {"role": "system", "content": [{"type": "text", "text": "block note"}]},
+        ]}));
+        assert_eq!(out["messages"][1], json!({"role": "system", "content": "note"}));
+        assert_eq!(out["messages"][2], json!({"role": "system", "content": "block note"}));
     }
 
     #[test]

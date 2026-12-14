@@ -44,6 +44,8 @@ pub struct SystemBlock {
 pub enum Role {
     User,
     Assistant,
+    /// a system turn among the messages, as clients send for mid-conversation instructions
+    System,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
