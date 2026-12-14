@@ -1,0 +1,5 @@
+/target
+# local config, keys and logs
+/claude-proxy.toml
+*.key
+/logs

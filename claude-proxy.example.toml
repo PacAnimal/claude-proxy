@@ -1,0 +1,58 @@
+# claude-proxy configuration. Copy to claude-proxy.toml and edit.
+
+# address to serve the Anthropic Messages API on
+listen = "127.0.0.1:8082"
+
+[upstream]
+# any OpenAI-compatible chat completions API
+base_url = "https://api.example.com/v1"
+# file holding the API key, relative to this file; the UPSTREAM_API_KEY environment variable wins over it
+api_key_file = "upstream.key"
+# the upstream's limits, if it has any: a message over max_message_chars is split, and a conversation over
+# max_messages is reported as "prompt is too long" so Claude Code compacts it
+# max_message_chars = 1000000
+# max_messages = 2000
+# the context window reported when a conversation is over max_messages
+# context_tokens = 1000000
+
+[models]
+# The proxy, not the client, picks the model. A client's model name only selects a route: the first route whose
+# `contains` is in the name (case-insensitive) wins, then `default`. Without a default, the name passes through.
+default = "provider/large-model"
+routes = [
+  { contains = "haiku", model = "provider/small-model" },
+  { contains = "sonnet", model = "provider/medium-model" },
+]
+# auto mode's permission classifier, and prompt hooks such as /goal's stop check
+classifier = "provider/small-model"
+goal_check = "provider/medium-model"
+
+[classifier]
+# floor for the classifier's output, for models whose hidden reasoning eats a small budget
+min_output_tokens = 2048
+# a classifier call that hasn't answered is raced by a fresh copy this often, within the budget
+hedge_after_seconds = 20
+budget_seconds = 55
+max_attempts = 5
+retry_pause_seconds = 1
+
+[goal_check]
+# transcript kept for a prompt hook, in characters; older messages are dropped with a note
+max_chars = 800000
+
+# Claude Code's WebSearch, answered by an MCP search tool. Leave out to refuse web searches.
+# [web_search]
+# mcp_url = "https://api.example.com/mcp/search"
+# tool = "search"
+# timeout_seconds = 30
+
+# Auto mode's server-side tool check, judged by these models in turn (the next takes over when one refuses).
+# Leave out and every tool call gets no verdict, which Claude Code treats as a denial.
+# [judge]
+# models = ["provider/small-model", "provider/medium-model"]
+# skip_tools = ["Read", "Glob", "Grep", "ToolSearch", "TodoWrite", "AskUserQuestion"]
+
+[log]
+# daily log files go here (relative to this file); without it the log goes to stderr only
+# dir = "logs"
+keep_days = 30
