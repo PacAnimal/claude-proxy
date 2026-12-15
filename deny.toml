@@ -1,0 +1,37 @@
+# cargo deny check: the dependencies' licences, advisories, duplicates and where they come from
+
+[graph]
+all-features = true
+
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+ignore = [
+    # the log's local-time timestamps (tracing-subscriber's ChronoLocal); its `time` alternative reads the UTC
+    # offset once at startup, so it would get daylight saving wrong
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; only formats local log timestamps" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

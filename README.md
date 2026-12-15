@@ -1,9 +1,24 @@
 # claude-proxy
 
-Runs [Claude Code](https://docs.claude.com/en/docs/claude-code) against any OpenAI-compatible chat completions API.
+[![test](https://github.com/PacAnimal/claude-proxy/actions/workflows/test.yml/badge.svg)](https://github.com/PacAnimal/claude-proxy/actions/workflows/test.yml)
+[![docker](https://github.com/PacAnimal/claude-proxy/actions/workflows/docker.yml/badge.svg)](https://github.com/PacAnimal/claude-proxy/actions/workflows/docker.yml)
+[![Docker Hub](https://img.shields.io/docker/v/pacanimal/claude-proxy?label=docker.io&sort=semver)](https://hub.docker.com/r/pacanimal/claude-proxy)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Claude Code speaks Anthropic's Messages API. This proxy translates it, both ways, to `/v1/chat/completions` and
-fills in the parts an OpenAI-shaped upstream doesn't have:
+Run [Claude Code](https://docs.claude.com/en/docs/claude-code) against any OpenAI-compatible chat completions API:
+OpenRouter, vLLM, LiteLLM, Ollama, or anything else that serves `/v1/chat/completions`.
+
+```
+claude  ──Anthropic Messages API──▶  claude-proxy  ──OpenAI chat completions──▶  your endpoint
+```
+
+Your normal `claude` stays as it is. You get a second command, `claude-proxy`, that starts the same Claude Code
+pointed at the proxy.
+
+## What it does
+
+Claude Code speaks Anthropic's Messages API. The proxy translates it to `/v1/chat/completions` and back, and fills
+in what an OpenAI-shaped upstream doesn't have:
 
 - **Tools** go as real `tool_calls` and `tool` messages, images as `image_url` parts. Requests without tools
   (compaction, summaries) get their tool history as plain text, which some upstreams require.
@@ -19,32 +34,136 @@ fills in the parts an OpenAI-shaped upstream doesn't have:
   "prompt is too long", so Claude Code compacts them instead of retrying forever.
 - **Structured output** (`output_config.format`) maps to a strict `json_schema` response format.
 
-## Run it
+## Quick start
+
+You need: Docker, Claude Code (`claude`), and from your provider a base URL, an API key and the model names you want.
+
+**1. Config.** Put it in `~/.config/claude-proxy/`:
+
+```sh
+mkdir -p ~/.config/claude-proxy && cd ~/.config/claude-proxy
+curl -fsSLo claude-proxy.toml https://raw.githubusercontent.com/PacAnimal/claude-proxy/main/claude-proxy.example.toml
+printf '%s' 'YOUR-API-KEY' > upstream.key && chmod 600 upstream.key
+```
+
+Edit `claude-proxy.toml`: set `listen = "0.0.0.0:8082"` (inside the container; step 2 publishes it on loopback
+only), `upstream.base_url`, and the model names under `[models]`. Check it:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v ~/.config/claude-proxy:/etc/claude-proxy:ro \
+  pacanimal/claude-proxy check
+```
+
+**2. Start the proxy.** It restarts with Docker, so this is once:
+
+```sh
+docker run -d --name claude-proxy --restart unless-stopped --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8082:8082 -v ~/.config/claude-proxy:/etc/claude-proxy:ro \
+  pacanimal/claude-proxy
+curl -s http://127.0.0.1:8082/        # {"message":"claude-proxy"}
+```
+
+`--user` lets the container read your `chmod 600` key file. Keep the `127.0.0.1:` in `-p`: the proxy has no
+authentication of its own, and anyone who reaches the port spends your key.
+
+**3. The `claude-proxy` command.** Save as `~/.local/bin/claude-proxy` (any directory in your `PATH`), then
+`chmod +x` it:
+
+```sh
+#!/bin/sh
+# claude-proxy: Claude Code through claude-proxy. Arguments go to claude unchanged.
+proxy=http://127.0.0.1:8082
+if ! curl -sf -m 2 -o /dev/null "$proxy/"; then
+  docker start claude-proxy >/dev/null 2>&1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -sf -m 1 -o /dev/null "$proxy/" && break; sleep 1; done
+  curl -sf -m 2 -o /dev/null "$proxy/" || { echo "claude-proxy: nothing answers on $proxy (docker logs claude-proxy)" >&2; exit 1; }
+fi
+export ANTHROPIC_BASE_URL=$proxy
+# the proxy ignores client credentials; a placeholder keeps your Anthropic login out of the requests
+export ANTHROPIC_AUTH_TOKEN=claude-proxy
+exec claude "$@"
+```
+
+**4. Use it.** `claude-proxy` wherever you would type `claude`: `claude-proxy`, `claude-proxy -c`,
+`claude-proxy -p "explain this repo"`. Plain `claude` still goes to Anthropic.
+
+Windows (PowerShell), the same command as a function in your `$PROFILE`:
+
+```powershell
+function claude-proxy {
+    $proxy = 'http://127.0.0.1:8082'
+    try { Invoke-RestMethod "$proxy/" -TimeoutSec 2 | Out-Null } catch { docker start claude-proxy | Out-Null; Start-Sleep 3 }
+    $env:ANTHROPIC_BASE_URL = $proxy; $env:ANTHROPIC_AUTH_TOKEN = 'claude-proxy'
+    try { claude @args } finally { Remove-Item Env:ANTHROPIC_BASE_URL, Env:ANTHROPIC_AUTH_TOKEN }
+}
+```
+
+On Windows, give `docker run` no `--user`, and use `${env:USERPROFILE}\.config\claude-proxy` for the volume.
+
+### Stop, update, remove
+
+```sh
+docker logs -f claude-proxy                     # one line per request
+docker restart claude-proxy                     # after a config change
+docker pull pacanimal/claude-proxy && docker rm -f claude-proxy   # update: then step 2 again
+docker rm -f claude-proxy && rm ~/.local/bin/claude-proxy         # remove
+```
+
+## Deploying with Claude Code
+
+This section is for an agent asked to "deploy github.com/PacAnimal/claude-proxy locally and tell me how to use it".
+
+1. Ask the user for the upstream **base URL** (up to, not including, `/chat/completions`), the **API key**, and
+   which upstream **models** should stand in for Claude's large (opus), medium (sonnet) and small (haiku) models.
+   Ask if they want WebSearch (they need an MCP search endpoint) or auto mode (the `[judge]` section). Do not
+   guess model names: the upstream's `GET <base_url>/models` lists them, if it has that endpoint.
+2. Do the Quick start, steps 1–3. Write the key to `upstream.key` with mode 600 yourself; do not echo it
+   back, put it on a command line other than the `printf` into the file, or into the config. Use a different
+   host port if 8082 is taken, and change it in both `-p` and the launcher.
+3. If the user has no Docker, do the native install below instead, and make the launcher start the server
+   if it doesn't answer.
+4. Verify: `curl -s http://127.0.0.1:8082/` answers, `claude-proxy check` is clean, `claude-proxy -p "Say hi"`
+   answers, and `docker logs claude-proxy` shows a `200` line for it. If the user has no `curl`, test the port
+   another way, and change the launcher too.
+5. Tell the user: `claude-proxy` starts Claude Code through the proxy and takes the same arguments as `claude`;
+   plain `claude` is unchanged; the config is `~/.config/claude-proxy/claude-proxy.toml`, applied by
+   `docker restart claude-proxy`; the log is `docker logs claude-proxy`.
+
+## Other ways to run it
+
+### Native
+
+Rust 1.89 or newer. Install the binary **outside your `PATH`**, so it does not clash with the `claude-proxy`
+launcher:
+
+```sh
+cargo install --locked --git https://github.com/PacAnimal/claude-proxy --root ~/.local/share/claude-proxy
+~/.local/share/claude-proxy/bin/claude-proxy --config ~/.config/claude-proxy/claude-proxy.toml
+```
+
+Keep `listen = "127.0.0.1:8082"` then. Start it at login with your service manager (launchd, a systemd user unit),
+or have the launcher start it in the background instead of `docker start`.
+
+### From source
 
 ```sh
 cp claude-proxy.example.toml claude-proxy.toml   # then edit
 cargo run --release -- --config claude-proxy.toml
-ANTHROPIC_BASE_URL=http://127.0.0.1:8082 claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:8082 ANTHROPIC_AUTH_TOKEN=claude-proxy claude
 ```
 
-`claude-proxy check` validates a config without serving.
+`claude-proxy check` validates a config without serving. The API key is read from `upstream.api_key_file`, or from
+the `UPSTREAM_API_KEY` environment variable, which takes precedence. It is never accepted on the command line.
 
-The API key is read from `upstream.api_key_file`, or from the `UPSTREAM_API_KEY` environment variable, which takes
-precedence. It is never accepted on the command line.
+### Docker image
 
-### Docker
-
-```sh
-docker build -t claude-proxy .
-docker run --rm -p 8082:8082 -e UPSTREAM_API_KEY \
-  -v "$PWD/claude-proxy.toml:/etc/claude-proxy/claude-proxy.toml:ro" claude-proxy
-```
-
-Set `listen = "0.0.0.0:8082"` in the config so the port is reachable from outside the container.
+`docker.io/pacanimal/claude-proxy`, for `linux/amd64` and `linux/arm64`. `latest` follows `main`; releases are
+tagged with their version (`0.1.0`, `0.1`). The image reads `/etc/claude-proxy/claude-proxy.toml` and logs to
+stderr. To build it yourself: `docker build -t claude-proxy .`
 
 ### Windows service
 
-Put `claude-proxy.exe`, your `claude-proxy.toml` and the key file in a folder of their own, for example
+Build `claude-proxy.exe` (`cargo build --release`), and put it, your `claude-proxy.toml` and the key file in a folder of their own, for example
 `C:\ProgramData\claude-proxy`, and from an elevated prompt:
 
 ```powershell

@@ -3,7 +3,7 @@ name = "claude-proxy"
 version = "0.1.0"
 edition = "2024"
 description = "Runs Claude Code against any OpenAI-compatible chat completions endpoint"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 
 [dependencies]
