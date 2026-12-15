@@ -79,10 +79,13 @@ if ! curl -sf -m 2 -o /dev/null "$proxy/"; then
   curl -sf -m 2 -o /dev/null "$proxy/" || { echo "claude-proxy: nothing answers on $proxy (docker logs claude-proxy)" >&2; exit 1; }
 fi
 export ANTHROPIC_BASE_URL=$proxy
-# the proxy ignores client credentials; a placeholder keeps your Anthropic login out of the requests
-export ANTHROPIC_AUTH_TOKEN=claude-proxy
 exec claude "$@"
 ```
+
+Set only `ANTHROPIC_BASE_URL`. **Do not set `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`**, not even to a
+placeholder: Claude Code then stops using your claude.ai login, and your claude.ai MCP connectors are gone in these
+sessions. The proxy needs no client credentials. It does not check, log or forward them; it sends only the upstream
+key.
 
 **4. Use it.** `claude-proxy` wherever you would type `claude`: `claude-proxy`, `claude-proxy -c`,
 `claude-proxy -p "explain this repo"`. Plain `claude` still goes to Anthropic.
@@ -93,8 +96,8 @@ Windows (PowerShell), the same command as a function in your `$PROFILE`:
 function claude-proxy {
     $proxy = 'http://127.0.0.1:8082'
     try { Invoke-RestMethod "$proxy/" -TimeoutSec 2 | Out-Null } catch { docker start claude-proxy | Out-Null; Start-Sleep 3 }
-    $env:ANTHROPIC_BASE_URL = $proxy; $env:ANTHROPIC_AUTH_TOKEN = 'claude-proxy'
-    try { claude @args } finally { Remove-Item Env:ANTHROPIC_BASE_URL, Env:ANTHROPIC_AUTH_TOKEN }
+    $env:ANTHROPIC_BASE_URL = $proxy
+    try { claude @args } finally { Remove-Item Env:ANTHROPIC_BASE_URL }
 }
 ```
 
@@ -120,6 +123,9 @@ This section is for an agent asked to "deploy github.com/PacAnimal/claude-proxy 
 2. Do the Quick start, steps 1–3. Write the key to `upstream.key` with mode 600 yourself; do not echo it
    back, put it on a command line other than the `printf` into the file, or into the config. Use a different
    host port if 8082 is taken, and change it in both `-p` and the launcher.
+   The launcher sets `ANTHROPIC_BASE_URL` and nothing else. Do not add `ANTHROPIC_AUTH_TOKEN`,
+   `ANTHROPIC_API_KEY` or a placeholder for them: they replace the user's claude.ai login, which turns off their
+   claude.ai MCP connectors. If the user already exports one of them in their shell profile, tell them.
 3. If the user has no Docker, do the native install below instead, and make the launcher start the server
    if it doesn't answer.
 4. Verify: `curl -s http://127.0.0.1:8082/` answers, `claude-proxy check` is clean, `claude-proxy -p "Say hi"`
@@ -149,7 +155,7 @@ or have the launcher start it in the background instead of `docker start`.
 ```sh
 cp claude-proxy.example.toml claude-proxy.toml   # then edit
 cargo run --release -- --config claude-proxy.toml
-ANTHROPIC_BASE_URL=http://127.0.0.1:8082 ANTHROPIC_AUTH_TOKEN=claude-proxy claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:8082 claude
 ```
 
 `claude-proxy check` validates a config without serving. The API key is read from `upstream.api_key_file`, or from
