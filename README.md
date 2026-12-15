@@ -2,7 +2,7 @@
 
 [![test](https://github.com/PacAnimal/claude-proxy/actions/workflows/test.yml/badge.svg)](https://github.com/PacAnimal/claude-proxy/actions/workflows/test.yml)
 [![docker](https://github.com/PacAnimal/claude-proxy/actions/workflows/docker.yml/badge.svg)](https://github.com/PacAnimal/claude-proxy/actions/workflows/docker.yml)
-[![Docker Hub](https://img.shields.io/docker/v/pacanimal/claude-proxy?label=docker.io&sort=semver)](https://hub.docker.com/r/pacanimal/claude-proxy)
+[![Docker Hub](https://img.shields.io/badge/docker.io-pacanimal%2Fclaude--proxy-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/pacanimal/claude-proxy)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Run [Claude Code](https://docs.claude.com/en/docs/claude-code) against any OpenAI-compatible chat completions API:
