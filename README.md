@@ -8,8 +8,12 @@
 Run [Claude Code](https://docs.claude.com/en/docs/claude-code) against any OpenAI-compatible chat completions API:
 OpenRouter, vLLM, LiteLLM, Ollama, or anything else that serves `/v1/chat/completions`.
 
-```
-claude  ──Anthropic Messages API──▶  claude-proxy  ──OpenAI chat completions──▶  your endpoint
+```mermaid
+flowchart LR
+    C1["claude"] -->|Messages API| A["Anthropic"]
+    C2["claude-proxy<br/>launcher"] -->|"Messages API<br/>127.0.0.1:8082"| P["claude-proxy<br/>server"]
+    P -->|"chat completions<br/>+ upstream key"| U["your endpoint<br/>OpenRouter, vLLM,<br/>LiteLLM, Ollama…"]
+    P -.->|"WebSearch<br/>(optional)"| M["MCP search tool"]
 ```
 
 Your normal `claude` stays as it is. You get a second command, `claude-proxy`, that starts the same Claude Code
@@ -33,6 +37,31 @@ in what an OpenAI-shaped upstream doesn't have:
 - **Upstream limits.** Oversized messages are split. Conversations with too many messages are reported as
   "prompt is too long", so Claude Code compacts them instead of retrying forever.
 - **Structured output** (`output_config.format`) maps to a strict `json_schema` response format.
+
+### Which model answers
+
+Each request is sorted by what it is for, then given a model from the config. The client's model name only picks a
+route.
+
+```mermaid
+flowchart TD
+    R(["request from Claude Code"]) --> W{"web_search tool?"}
+    W -->|yes| S["WebSearch loop<br/>(routes)"]
+    W -->|no| K{"auto mode classifier?<br/>stop sequences or<br/>#quot;You are a security…#quot;"}
+    K -->|yes| KC["models.classifier<br/>hedged"]
+    K -->|no| G{"prompt hook?<br/>no tools,<br/>JSON {ok, reason}"}
+    G -->|yes| GC["models.goal_check<br/>transcript trimmed"]
+    G -->|no| RT
+    KC -. unset .-> RT
+    GC -. unset .-> RT
+    S --> RT{"first route whose<br/>contains is in the name"}
+    RT -->|match| RM["route.model"]
+    RT -->|none| D{"models.default?"}
+    D -->|set| DM["default"]
+    D -->|unset| PT["client's name,<br/>unchanged"]
+```
+
+The reply names the model the client asked for, whichever one answered.
 
 ## Quick start
 
@@ -234,6 +263,20 @@ asked for, so the client never sees the name change.
 Classifier calls block the user's turn, so they are hedged: an attempt that hasn't answered after
 `hedge_after_seconds` is raced by a fresh copy, and the first answer wins.
 
+```mermaid
+sequenceDiagram
+    participant C as Claude Code
+    participant P as claude-proxy
+    participant U as upstream
+    C->>P: classifier request
+    P->>U: attempt 1
+    Note over P,U: 20 s, no answer
+    P->>U: attempt 2 (attempt 1 keeps running)
+    U-->>P: attempt 2 answers
+    Note over P: attempt 1 cancelled
+    P-->>C: verdict
+```
+
 | Setting | Default | Behaviour |
 |---|---|---|
 | `min_output_tokens` | `2048` | Floor for the classifier's output limit; reasoning models can otherwise spend a small budget thinking and return nothing. |
@@ -257,6 +300,23 @@ loop itself: the model asks for searches, the proxy calls an MCP search tool wit
 back to the model until it answers. The tool's `allowed_domains`, `blocked_domains` and `max_uses` are honoured.
 Without this section, web searches are refused.
 
+```mermaid
+sequenceDiagram
+    participant C as Claude Code
+    participant P as claude-proxy
+    participant U as upstream model
+    participant M as MCP search
+    C->>P: request with web_search tool
+    loop until the model answers, or max_uses
+        P->>U: chat completion, web_search as a function
+        U-->>P: tool call: web_search("query")
+        P->>M: tools/call search
+        M-->>P: results (domain filters applied)
+    end
+    U-->>P: final answer
+    P-->>C: server_tool_use + web_search_tool_result + text
+```
+
 | Setting | Default | Behaviour |
 |---|---|---|
 | `mcp_url` | required | MCP endpoint, called with a JSON-RPC `tools/call`. |
@@ -268,6 +328,17 @@ Without this section, web searches are refused.
 In auto mode, Claude Code asks the API to vet every tool call. With this section a judge model reads the recent
 transcript and rules on each pending call, and the verdicts come back as Anthropic's API returns them. Without it,
 every call gets no verdict, which Claude Code treats as a denial, so auto mode needs this section.
+
+```mermaid
+flowchart LR
+    T["tool calls in the reply"] --> SK{"in skip_tools?"}
+    SK -->|yes| OK(["approved"])
+    SK -->|no| J1["judge model 1"]
+    J1 -->|verdict| V(["flagged / not flagged"])
+    J1 -->|refuses to review| J2["judge model 2 …"]
+    J2 -->|verdict| V
+    J2 -->|no verdict at all| NO(["denied<br/>(fails closed)"])
+```
 
 | Setting | Default | Behaviour |
 |---|---|---|
