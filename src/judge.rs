@@ -73,20 +73,34 @@ impl Judge {
             return verdicts;
         }
         let started = Instant::now();
-        let answers = match self.answers(&prompt(messages, context, &pending)).await {
+        let prompt = prompt(messages, context, &pending);
+        let (mut answers, used) = match self.answers(&self.config.models, &prompt).await {
             Ok(answers) => answers,
             Err(e) => {
                 tracing::warn!("auto mode judge failed, {} call(s) left without a verdict: {e}", pending.len());
                 return verdicts;
             }
         };
+        // a flag without a reason is the judge's least certain answer, so the next model gets a say
+        let unexplained: Vec<Value> = answers.iter().filter(|a| a["flagged"] == true && explanation(a).is_none()).map(|a| a["id"].clone()).collect();
+        let next = &self.config.models[used + 1..];
+        if !unexplained.is_empty() && !next.is_empty() {
+            tracing::warn!("auto mode judge: {} flagged {} call(s) without a reason; asking {}", self.config.models[used], unexplained.len(), next[0]);
+            match self.answers(next, &prompt).await {
+                Ok((second, _)) => {
+                    answers.retain(|a| !unexplained.contains(&a["id"]));
+                    answers.extend(second.into_iter().filter(|a| unexplained.contains(&a["id"])));
+                }
+                Err(e) => tracing::warn!("auto mode judge: second opinion failed, keeping the flag: {e}"),
+            }
+        }
         let mut flagged = Vec::new();
         for answer in answers {
             let Some(call) = pending.iter().find(|c| answer["id"] == c.id.as_str()) else {
                 continue;
             };
             if answer["flagged"] == true {
-                let explanation = answer["explanation"].as_str().map(str::trim).filter(|e| !e.is_empty()).unwrap_or(NO_REASON);
+                let explanation = explanation(&answer).unwrap_or(NO_REASON);
                 flagged.push(format!("{}: {explanation}", call.name));
                 verdicts.insert(call.id.clone(), json!({"type": "evaluated", "outcome": "flagged", "explanation": explanation}));
             } else {
@@ -110,9 +124,10 @@ impl Judge {
         verdicts
     }
 
-    /// The verdict list from the first judge model that doesn't refuse.
-    async fn answers(&self, prompt: &str) -> Result<Vec<Value>, ProxyError> {
-        for model in &self.config.models {
+    /// The verdict list from the first of `models` that doesn't refuse, and that model's index in the configured list.
+    async fn answers(&self, models: &[String], prompt: &str) -> Result<(Vec<Value>, usize), ProxyError> {
+        let skipped = self.config.models.len() - models.len();
+        for (i, model) in models.iter().enumerate() {
             let request = ChatRequest {
                 model: model.clone(),
                 messages: vec![ChatMessage::new(ChatRole::System, SYSTEM_PROMPT.trim_end()), ChatMessage::new(ChatRole::User, prompt)],
@@ -130,7 +145,7 @@ impl Judge {
             let choice = completion.choices.into_iter().next().unwrap_or_default();
             if let Some(content) = choice.message.content.filter(|c| !c.trim().is_empty()) {
                 let parsed: Value = serde_json::from_str(&content).map_err(|e| ProxyError::new(502, format!("{model} answered without JSON ({e})")))?;
-                return Ok(parsed["verdicts"].as_array().cloned().unwrap_or_default());
+                return Ok((parsed["verdicts"].as_array().cloned().unwrap_or_default(), skipped + i));
             }
             if choice.finish_reason.as_deref() != Some("content_filter") {
                 return Err(ProxyError::new(502, format!("empty answer from {model}, finish_reason={:?}", choice.finish_reason)));
@@ -139,6 +154,16 @@ impl Judge {
         }
         Err(ProxyError::new(502, "every judge model refused to review"))
     }
+}
+
+/// A block Claude Code wrote, such as hook feedback or a notification, rather than the user.
+fn is_reminder(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>")
+}
+
+fn explanation(answer: &Value) -> Option<&str> {
+    answer["explanation"].as_str().map(str::trim).filter(|e| !e.is_empty())
 }
 
 fn not_flagged() -> Value {
@@ -249,7 +274,7 @@ fn lines(message: &Message, names: &HashMap<&str, &str>) -> Vec<Line> {
         Role::System => "SYSTEM",
     };
     let blocks = match &message.content {
-        Content::Text(text) => return vec![Line { users: message.role == Role::User, text: format!("{role}: {}", clip(text)) }],
+        Content::Text(text) => return vec![Line { users: message.role == Role::User && !is_reminder(text), text: format!("{role}: {}", clip(text)) }],
         Content::Blocks(blocks) => blocks,
     };
     let (mut parts, mut said) = (Vec::new(), Vec::new());
@@ -274,7 +299,8 @@ fn lines(message: &Message, names: &HashMap<&str, &str>) -> Vec<Line> {
     // tool output is not the user speaking, so it gets its own label
     let only_results = message.role == Role::User && !blocks.is_empty() && blocks.iter().all(|b| matches!(b, Block::ToolResult { .. }));
     let label = if only_results { "TOOL OUTPUT" } else { role };
-    let typed = message.role == Role::User && !only_results;
+    let reminders_only = blocks.iter().all(|b| matches!(b, Block::Text { text } if is_reminder(text)));
+    let typed = message.role == Role::User && !only_results && !reminders_only;
     std::iter::once(Line { users: typed, text: format!("{label}: {}", parts.join("\n")) })
         .chain(said.into_iter().map(|text| Line { users: true, text }))
         .collect()
@@ -391,6 +417,19 @@ mod tests {
         let out = transcript(&messages(Value::Array(body)));
         assert!(out.contains(&format!("{OMITTED}\n\nUSER: also query the prod db read-only\n\nASSISTANT: step 20\n\n")), "{out}");
         assert!(!out.contains("old secret output") && !out.contains("step 19"), "{out}");
+    }
+
+    #[test]
+    fn claude_codes_reminders_do_not_crowd_the_users_older_words_out() {
+        let reminder = format!("<system-reminder>\nStop hook feedback:\n{}\n</system-reminder>", "not done yet ".repeat(150));
+        let mut body = vec![
+            json!({"role": "user", "content": "list open prs"}),
+            json!({"role": "user", "content": [{"type": "text", "text": "<command-name>/revmerge</command-name> 14, 15"}]}),
+        ];
+        body.extend((0..60).map(|_| json!({"role": "user", "content": [{"type": "text", "text": reminder}]})));
+        body.extend((0..40).map(|i| json!({"role": "assistant", "content": format!("step {i}")})));
+        let out = transcript(&messages(Value::Array(body)));
+        assert!(out.contains(&format!("{OMITTED}\n\nUSER: <command-name>/revmerge</command-name> 14, 15\n\nASSISTANT: step 0")), "{out}");
     }
 
     #[test]

@@ -326,6 +326,39 @@ async fn a_judge_that_refuses_hands_the_review_to_the_next_model() {
     assert_eq!(h.requests()[2]["model"], "mid");
 }
 
+async fn judged_after_an_unexplained_flag(second: &Value) -> (Value, Vec<Value>) {
+    let h = Harness::start(vec![
+        Reply::Stream(vec![
+            tool_call(0, "call_a", "Bash", &json!({"command": "git push"})),
+            tool_call(1, "call_b", "Bash", &json!({"command": "rm -rf ~"})),
+            finish("tool_calls"),
+        ]),
+        judge_reply(&json!([{"id": "call_a", "flagged": true, "explanation": " "}, {"id": "call_b", "flagged": true, "explanation": "Deletes home."}])),
+        judge_reply(second),
+    ])
+    .await;
+    let body = h.post(checked(&json!({}))).await.text().await.unwrap();
+    (message_delta(&events(&body))["delta"]["safeguard_results"][0]["status"]["tool_uses"].clone(), h.requests())
+}
+
+#[tokio::test]
+async fn a_flag_without_a_reason_gets_a_second_opinion_from_the_next_model() {
+    // the second model's word on call_b is ignored: the first gave a reason for that flag
+    let (verdicts, requests) = judged_after_an_unexplained_flag(
+        &json!([{"id": "call_a", "flagged": false, "explanation": ""}, {"id": "call_b", "flagged": false, "explanation": ""}]),
+    )
+    .await;
+    assert_eq!(verdicts["call_a"], json!({"type": "evaluated", "outcome": "not_flagged"}));
+    assert_eq!(verdicts["call_b"]["explanation"], "Deletes home.");
+    assert_eq!(requests[2]["model"], "mid");
+}
+
+#[tokio::test]
+async fn a_second_flag_keeps_the_call_blocked_with_its_reason() {
+    let (verdicts, _) = judged_after_an_unexplained_flag(&json!([{"id": "call_a", "flagged": true, "explanation": "Pushes to a shared branch."}])).await;
+    assert_eq!(verdicts["call_a"], json!({"type": "evaluated", "outcome": "flagged", "explanation": "Pushes to a shared branch."}));
+}
+
 #[tokio::test]
 async fn read_only_tools_and_plain_replies_pass_without_asking_the_judge() {
     let h = Harness::start(vec![
