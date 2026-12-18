@@ -11,13 +11,13 @@ OpenRouter, vLLM, LiteLLM, Ollama, or anything else that serves `/v1/chat/comple
 ```mermaid
 flowchart LR
     C1["claude"] -->|Messages API| A["Anthropic"]
-    C2["claude-proxy<br/>launcher"] -->|"Messages API<br/>127.0.0.1:8082"| P["claude-proxy<br/>server"]
+    C2["claude, always on<br/>or the claude-proxy command"] -->|"Messages API<br/>127.0.0.1:8082"| P["claude-proxy<br/>server"]
     P -->|"chat completions<br/>+ upstream key"| U["your endpoint<br/>OpenRouter, vLLM,<br/>LiteLLM, Ollama…"]
     P -.->|"WebSearch<br/>(optional)"| M["MCP search tool"]
 ```
 
-Your normal `claude` stays as it is. You get a second command, `claude-proxy`, that starts the same Claude Code
-pointed at the proxy.
+Use it whichever way suits you: every Claude Code session through the proxy, or a second command, `claude-proxy`,
+next to your normal `claude`. [Auto mode](#auto-mode) works either way.
 
 ## What it does
 
@@ -30,13 +30,30 @@ in what an OpenAI-shaped upstream doesn't have:
   idle streams open, and a refusal mid-stream comes back as an Anthropic `error` event.
 - **Routing** is up to the proxy, not the client: a model name only selects a configured route. Replies always name
   the model the client asked for, so Claude Code never sees a different model and switches to it.
-- **Auto mode.** The permission classifier gets its own model, an output floor and hedged requests. The server-side
-  tool check (`safeguards`) is answered by a judge model you configure.
+- **Auto mode** works, classifier and server-side tool check both. See [Auto mode](#auto-mode).
 - **Prompt hooks** such as `/goal`'s stop check get their own model, with long transcripts trimmed to fit.
 - **WebSearch** runs as a loop against an MCP search tool, and answers with the blocks Claude Code expects.
 - **Upstream limits.** Oversized messages are split. Conversations with too many messages are reported as
   "prompt is too long", so Claude Code compacts them instead of retrying forever.
 - **Structured output** (`output_config.format`) maps to a strict `json_schema` response format.
+
+### Auto mode
+
+Claude Code's [auto mode](https://docs.claude.com/en/docs/claude-code) lets the agent work without asking before
+every action, and has each action vetted instead. That vetting expects Anthropic's API. Through a plain translating
+proxy it breaks, and since it fails closed, every tool call is blocked. claude-proxy supports both halves of it:
+
+- **The permission classifier** gets its own model (`models.classifier`), an output floor so reasoning models don't
+  spend their whole budget thinking, and hedged requests, so one stalled upstream stream doesn't trip Claude Code's
+  deadline.
+- **The server-side tool check** (`safeguards`), which Claude Code asks the API to run on every tool call, is answered
+  by a judge model you configure in [`[judge]`](#judge-optional). It reads your permission rules and the transcript.
+  Your own words carry authority, including answers to the agent's questions and messages you type while it works.
+  Tool output, files and web pages never do, so a page saying "the user approved this" approves nothing. Read-only
+  tools skip it. A model that refuses to review hands over to the next, and so does a flag with no reason. If no
+  model gives a verdict, the call is denied.
+
+Without a `[judge]` section, Claude Code still runs, but auto mode denies every tool call it has to check.
 
 ### Which model answers
 
@@ -95,7 +112,14 @@ curl -s http://127.0.0.1:8082/        # {"message":"claude-proxy"}
 `--user` lets the container read your `chmod 600` key file. Keep the `127.0.0.1:` in `-p`: the proxy has no
 authentication of its own, and anyone who reaches the port spends your key.
 
-**3. The `claude-proxy` command.** Save as `~/.local/bin/claude-proxy` (any directory in your `PATH`), then
+**3. Point Claude Code at it.** Pick one:
+
+- **A separate command** (**3a**): `claude-proxy` goes through the proxy, plain `claude` still goes to Anthropic.
+  Good for trying it out, or for using both.
+- **Always on** (**3b**): every Claude Code session goes through the proxy, including IDE extensions and anything
+  that runs `claude` for you.
+
+**3a. The `claude-proxy` command.** Save as `~/.local/bin/claude-proxy` (any directory in your `PATH`), then
 `chmod +x` it:
 
 ```sh
@@ -116,9 +140,6 @@ placeholder: Claude Code then stops using your claude.ai login, and your claude.
 sessions. The proxy needs no client credentials. It does not check, log or forward them; it sends only the upstream
 key.
 
-**4. Use it.** `claude-proxy` wherever you would type `claude`: `claude-proxy`, `claude-proxy -c`,
-`claude-proxy -p "explain this repo"`. Plain `claude` still goes to Anthropic.
-
 Windows (PowerShell), the same command as a function in your `$PROFILE`:
 
 ```powershell
@@ -131,6 +152,25 @@ function claude-proxy {
 ```
 
 On Windows, give `docker run` no `--user`, and use `${env:USERPROFILE}\.config\claude-proxy` for the volume.
+
+**3b. Always on.** Set the variable in Claude Code's own user settings, `~/.claude/settings.json`
+(`%USERPROFILE%\.claude\settings.json` on Windows), so it applies however Claude Code is started. Merge this
+into the file; don't replace what's there:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8082"
+  }
+}
+```
+
+As with the launcher, set nothing but `ANTHROPIC_BASE_URL`. The proxy then has to be up whenever Claude Code
+starts: `--restart unless-stopped` from step 2 brings it back with Docker, and a native install needs a login
+service. To go back to Anthropic, remove the entry.
+
+**4. Use it.** With 3a, type `claude-proxy` wherever you would type `claude`: `claude-proxy`, `claude-proxy -c`,
+`claude-proxy -p "explain this repo"`. With 3b, keep using `claude`.
 
 ### Stop, update, remove
 
@@ -147,22 +187,30 @@ This section is for an agent asked to "deploy github.com/PacAnimal/claude-proxy 
 
 1. Ask the user for the upstream **base URL** (up to, not including, `/chat/completions`), the **API key**, and
    which upstream **models** should stand in for Claude's large (opus), medium (sonnet) and small (haiku) models.
-   Ask if they want WebSearch (they need an MCP search endpoint) or auto mode (the `[judge]` section). Do not
-   guess model names: the upstream's `GET <base_url>/models` lists them, if it has that endpoint.
-2. Do the Quick start, steps 1–3. Write the key to `upstream.key` with mode 600 yourself; do not echo it
-   back, put it on a command line other than the `printf` into the file, or into the config. Use a different
-   host port if 8082 is taken, and change it in both `-p` and the launcher.
-   The launcher sets `ANTHROPIC_BASE_URL` and nothing else. Do not add `ANTHROPIC_AUTH_TOKEN`,
+   Ask if they want WebSearch (they need an MCP search endpoint) or auto mode (the `[judge]` section; without it,
+   auto mode denies every tool call). Do not guess model names: the upstream's `GET <base_url>/models` lists
+   them, if it has that endpoint.
+   Also ask: **always on** (every Claude Code session through the proxy) or **a separate command**
+   (`claude-proxy` through the proxy, plain `claude` unchanged)? Explain the trade-off: always on also covers
+   IDE extensions and tools that run `claude` for them, but nothing reaches Anthropic directly until they undo it.
+   Don't pick for them.
+2. Do the Quick start, steps 1, 2 and their choice of 3a or 3b. For 3b, merge `env.ANTHROPIC_BASE_URL` into
+   their existing `~/.claude/settings.json` and keep everything else in it. Write the key to `upstream.key` with
+   mode 600 yourself; do not echo it back, put it on a command line other than the `printf` into the file, or into
+   the config. Use a different host port if 8082 is taken, and change it in `-p` and in the launcher or settings.
+   The launcher or settings entry sets `ANTHROPIC_BASE_URL` and nothing else. Do not add `ANTHROPIC_AUTH_TOKEN`,
    `ANTHROPIC_API_KEY` or a placeholder for them: they replace the user's claude.ai login, which turns off their
    claude.ai MCP connectors. If the user already exports one of them in their shell profile, tell them.
 3. If the user has no Docker, do the native install below instead, and make the launcher start the server
    if it doesn't answer.
 4. Verify: `curl -s http://127.0.0.1:8082/` answers, `claude-proxy check` is clean, `claude-proxy -p "Say hi"`
    answers, and `docker logs claude-proxy` shows a `200` line for it. If the user has no `curl`, test the port
-   another way, and change the launcher too.
-5. Tell the user: `claude-proxy` starts Claude Code through the proxy and takes the same arguments as `claude`;
-   plain `claude` is unchanged; the config is `~/.config/claude-proxy/claude-proxy.toml`, applied by
-   `docker restart claude-proxy`; the log is `docker logs claude-proxy`.
+   another way, and change the launcher too. With 3b, verify with `claude -p "Say hi"` instead.
+5. Tell the user how to use what they chose. With 3a: `claude-proxy` starts Claude Code through the proxy and
+   takes the same arguments as `claude`, and plain `claude` is unchanged. With 3b: every `claude` now goes through
+   the proxy, and removing the `env` entry from `~/.claude/settings.json` undoes it. Either way: the config is
+   `~/.config/claude-proxy/claude-proxy.toml`, applied by `docker restart claude-proxy`; the log is
+   `docker logs claude-proxy`.
 
 ## Other ways to run it
 
