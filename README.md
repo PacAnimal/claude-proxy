@@ -335,14 +335,14 @@ flowchart LR
     SK -->|yes| OK(["approved"])
     SK -->|no| J1["judge model 1"]
     J1 -->|verdict| V(["flagged / not flagged"])
-    J1 -->|refuses to review| J2["judge model 2 …"]
+    J1 -->|refuses to review,<br/>or flags without a reason| J2["judge model 2 …"]
     J2 -->|verdict| V
     J2 -->|no verdict at all| NO(["denied<br/>(fails closed)"])
 ```
 
 | Setting | Default | Behaviour |
 |---|---|---|
-| `models` | required, non-empty | Tried in order; a model that refuses to review hands over to the next. With no verdict at all, the call is denied (fails closed). |
+| `models` | required, non-empty | Tried in order; a model that refuses to review hands over to the next, and a call flagged without a reason gets the next model's verdict instead. With no verdict at all, the call is denied (fails closed). |
 | `skip_tools` | `Read`, `Glob`, `Grep`, `ToolSearch`, `TodoWrite`, `AskUserQuestion` | Tools that only read or plan, approved without asking the judge. |
 
 ### `[log]`
